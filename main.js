@@ -37,7 +37,6 @@
   const DURATION = 0;
   const SHOW_LABEL = true;
   const AUTO_NEW = true;
-  const API_BASE = 'https://ais-dev-7umtjlahl32zo7u6lee2xd-878201435123.asia-southeast1.run.app';
   const GEMINI_API_KEY = 'AQ.Ab8RN6IuKBpPBtKt9h_j9uUnhFsWBalfJx-Lt9QVBkenPjHuoQ';
   const GEMINI_MODEL = 'gemini-2.5-flash';
 
@@ -50,6 +49,7 @@
   window.__aihApiOk = null;
   window.__aihApiChecking = false;
   window.__aihApiTs = 0;
+  window.__aihLastApiErr = '';
   window.__aihPre = {
     min: -1,
     sampling: false,
@@ -116,6 +116,31 @@
     </div>
   `;
 
+  function buildGeminiEndpoint() {
+    return `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+  }
+
+  function extractGeminiJson(respJson) {
+    try {
+      const cand = respJson && respJson.candidates && respJson.candidates[0];
+      const parts = cand && cand.content && cand.content.parts;
+      if (!parts || !parts.length) return null;
+      let rawTxt = '';
+      for (let i = 0; i < parts.length; i++) {
+        if (parts[i].text) rawTxt += parts[i].text;
+      }
+      rawTxt = rawTxt.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const firstBrace = rawTxt.indexOf('{');
+      const lastBrace = rawTxt.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        rawTxt = rawTxt.slice(firstBrace, lastBrace + 1);
+      }
+      return JSON.parse(rawTxt);
+    } catch (e) {
+      return null;
+    }
+  }
+
   const timeOpts = [0, 5, 15, 30, 60];
   const timeRow = document.createElement('div');
   timeRow.id = 'aih-time-row';
@@ -149,9 +174,10 @@
       }
       syncTimeBtns();
       syncAiBtn();
-      if (secVal === 60 && (!window.__aihAiGate || (!API_BASE && !GEMINI_API_KEY) || window.__aihApiOk === false)) {
+      if (secVal === 60 && (!window.__aihAiGate || !GEMINI_API_KEY || window.__aihApiOk === false)) {
         clearOverlay();
-        showTradeToast('⛔ 1m BLOCKED · API NOT CONNECTED (USE AI/5s/15s/30s)', '#EF4444', '#F87171');
+        const errTag = window.__aihLastApiErr ? ` (${window.__aihLastApiErr})` : '';
+        showTradeToast(`⛔ 1m BLOCKED · GEMINI API ERROR${errTag}`, '#EF4444', '#F87171');
         return;
       }
       if (window.__aihActive && window.__aihGlCache) {
@@ -159,7 +185,7 @@
       }
       showTradeToast(
         secVal === 60
-          ? '⏱ 1m · GEMINI AI + 12s->7s PRE-SCAN ON'
+          ? '⏱ 1m · DIRECT GEMINI AI + PRE-SCAN ON'
           : (secVal === 0 ? '⏱ AI AUTO (LOCAL QUANT)' : `⏱ ${secVal}s (LOCAL QUANT)`),
         '#14B8A6',
         '#5EEAD4'
@@ -178,11 +204,13 @@
   aiBtn.type = 'button';
 
   function syncAiBtn() {
-    const on = !!window.__aihAiGate && (!!API_BASE || !!GEMINI_API_KEY);
+    const hasKey = !!GEMINI_API_KEY;
+    const on = !!window.__aihAiGate && hasKey;
     const is1m = (window.__aihUserTime || 0) === 60;
     const apiSt = window.__aihApiOk;
-    if ((!API_BASE && !GEMINI_API_KEY) || apiSt === false) {
-      aiBtn.textContent = is1m ? '1m LOCKED (NO API)' : (!window.__aihAiGate ? 'AI: OFF' : 'NO API (1m OFF)');
+    if (!hasKey || apiSt === false) {
+      const errCode = window.__aihLastApiErr ? ` ${window.__aihLastApiErr}` : '';
+      aiBtn.textContent = is1m ? `API ERR${errCode}` : (!window.__aihAiGate ? 'AI: OFF' : `NO API${errCode}`);
       aiBtn.style.cssText = `border:1px solid ${is1m ? '#EF4444' : '#F59E0B'};background:${is1m ? 'rgba(239,68,68,0.22)' : 'rgba(245,158,11,0.16)'};color:${is1m ? '#FCA5A5' : '#FCD34D'};font-size:7.5px;font-weight:800;padding:2px 6px;border-radius:10px;cursor:pointer;letter-spacing:0.3px;box-shadow:0 2px 8px rgba(0,0,0,0.5);white-space:nowrap;`;
       return;
     }
@@ -192,57 +220,69 @@
       return;
     }
     if (apiSt === null) {
-      aiBtn.textContent = is1m ? 'AI: CHECK...' : 'AI: 1m ONLY';
+      aiBtn.textContent = is1m ? 'GEMINI: CHECK...' : 'GEMINI: 1m';
       aiBtn.style.cssText = 'border:1px solid #475569;background:rgba(15,23,42,0.88);color:#94A3B8;font-size:7.5px;font-weight:800;padding:2px 6px;border-radius:10px;cursor:pointer;letter-spacing:0.3px;box-shadow:0 2px 8px rgba(0,0,0,0.5);white-space:nowrap;';
       return;
     }
-    aiBtn.textContent = is1m ? 'AI: ON (1m)' : 'AI: 1m ONLY';
-    aiBtn.style.cssText = `border:1px solid ${is1m ? '#06B6D4' : '#475569'};background:${is1m ? 'rgba(6,182,212,0.22)' : 'rgba(15,23,42,0.88)'};color:${is1m ? '#67E8F9' : '#94A3B8'};font-size:7.5px;font-weight:800;padding:2px 6px;border-radius:10px;cursor:pointer;letter-spacing:0.3px;box-shadow:0 2px 8px rgba(0,0,0,0.5);white-space:nowrap;`;
+    aiBtn.textContent = is1m ? 'GEMINI: ON (1m)' : 'GEMINI: READY';
+    aiBtn.style.cssText = `border:1px solid ${is1m ? '#06B6D4' : '#10B981'};background:${is1m ? 'rgba(6,182,212,0.22)' : 'rgba(16,185,129,0.16)'};color:${is1m ? '#67E8F9' : '#6EE7B7'};font-size:7.5px;font-weight:800;padding:2px 6px;border-radius:10px;cursor:pointer;letter-spacing:0.3px;box-shadow:0 2px 8px rgba(0,0,0,0.5);white-space:nowrap;`;
   }
 
   function checkApiStatus(force) {
-    if (!API_BASE && !GEMINI_API_KEY) {
+    if (!GEMINI_API_KEY) {
       window.__aihApiOk = false;
+      window.__aihLastApiErr = 'NO_KEY';
       syncAiBtn();
       return Promise.resolve(false);
     }
-    if (GEMINI_API_KEY && !API_BASE) {
-      window.__aihApiOk = true;
-      window.__aihApiTs = Date.now();
-      syncAiBtn();
+    if (window.__aihApiChecking) return Promise.resolve(window.__aihApiOk === true);
+    if (!force && window.__aihApiOk === true && Date.now() - (window.__aihApiTs || 0) < 60000) {
       return Promise.resolve(true);
     }
-    if (window.__aihApiChecking) return Promise.resolve(window.__aihApiOk === true);
-    if (!force && window.__aihApiOk !== null && Date.now() - (window.__aihApiTs || 0) < 25000) {
-      return Promise.resolve(window.__aihApiOk === true);
-    }
     window.__aihApiChecking = true;
+    syncAiBtn();
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const tm = ctrl ? setTimeout(() => ctrl.abort(), 2600) : null;
-    return fetch(`${API_BASE}/api/health?probe=1`, { signal: ctrl ? ctrl.signal : undefined })
-      .then((r) => {
-        if (tm) clearTimeout(tm);
-        return r.ok ? r.json() : null;
+    const tm = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+
+    return fetch(buildGeminiEndpoint(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl ? ctrl.signal : undefined,
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: 'Reply ONLY with JSON: {"ok":true}' }] }],
+        generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 20 }
       })
-      .then((d) => {
-        window.__aihApiChecking = false;
-        window.__aihApiTs = Date.now();
-        window.__aihApiOk = Boolean((d && d.connected === true) || GEMINI_API_KEY);
-        syncAiBtn();
-        return window.__aihApiOk;
-      })
-      .catch(() => {
+    })
+      .then(async (r) => {
         if (tm) clearTimeout(tm);
         window.__aihApiChecking = false;
         window.__aihApiTs = Date.now();
-        window.__aihApiOk = Boolean(GEMINI_API_KEY);
+        if (!r.ok) {
+          window.__aihApiOk = false;
+          window.__aihLastApiErr = `HTTP_${r.status}`;
+          syncAiBtn();
+          return false;
+        }
+        const j = await r.json();
+        const hasResp = Boolean(j && j.candidates && j.candidates.length);
+        window.__aihApiOk = hasResp;
+        window.__aihLastApiErr = hasResp ? '' : 'EMPTY';
         syncAiBtn();
-        return window.__aihApiOk;
+        return hasResp;
+      })
+      .catch((err) => {
+        if (tm) clearTimeout(tm);
+        window.__aihApiChecking = false;
+        window.__aihApiTs = Date.now();
+        window.__aihApiOk = false;
+        window.__aihLastApiErr = err && err.name === 'AbortError' ? 'TIMEOUT' : 'CORS/NET';
+        syncAiBtn();
+        return false;
       });
   }
 
   syncAiBtn();
-  checkApiStatus(false);
+  checkApiStatus(true);
 
   aiBtn.onpointerdown = (e) => e.stopPropagation();
   aiBtn.onclick = (e) => {
@@ -1483,7 +1523,7 @@
 
     let aiVerdict = 'LOCAL', aiTrapReason = '';
     const aiRec = window.__aihAiLast;
-    if ((window.__aihUserTime || 0) === 60 && (!window.__aihAiGate || (!API_BASE && !GEMINI_API_KEY) || window.__aihApiOk === false)) {
+    if ((window.__aihUserTime || 0) === 60 && (!window.__aihAiGate || !GEMINI_API_KEY || window.__aihApiOk === false)) {
       isWait = true;
       curEval.tag = 'NO-API';
       timeAdvice = '1m BLOCKED · NO API';
@@ -1612,7 +1652,7 @@
     document.body.appendChild(t);
     window.__aihTradeBadgeTimer = setTimeout(() => {
       if (t && t.parentNode) t.remove();
-    }, 2400);
+    }, 2600);
   }
 
   function executeAutoTrade(p) {
@@ -1939,11 +1979,12 @@
   function applyAiGateData(data, isPre) {
     if (!data || !data.verdict) return false;
     window.__aihApiOk = true;
+    window.__aihLastApiErr = '';
     window.__aihApiTs = Date.now();
     window.__aihAiLast = {
       verdict: data.verdict,
-      suggestedSec: data.suggestedSec,
-      confidenceAdj: data.confidenceAdj || 0,
+      suggestedSec: data.suggestedSec || 60,
+      confidenceAdj: Number(data.confidenceAdj) || 0,
       trapReason: data.trapReason || '',
       ts: Date.now()
     };
@@ -1960,7 +2001,7 @@
         subEl.textContent = data.verdict === 'SKIP' ? 'SKIP' : 'AI OK';
       }
       showTradeToast(
-        `✅ AI READY · ${data.verdict}${data.trapReason ? ` (${data.trapReason})` : ''} -> :00`,
+        `✅ GEMINI READY · ${data.verdict}${data.trapReason ? ` (${data.trapReason})` : ''} -> :00`,
         data.verdict === 'SKIP' ? '#F59E0B' : '#06B6D4',
         data.verdict === 'SKIP' ? '#FBBF24' : '#67E8F9'
       );
@@ -1969,11 +2010,11 @@
   }
 
   function requestAiGate(p, phase) {
-    if (!window.__aihAiGate || !p || (window.__aihUserTime || 0) !== 60) return;
+    if (!window.__aihAiGate || !p || !GEMINI_API_KEY || (window.__aihUserTime || 0) !== 60) return;
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const isPre = phase === 'PRESCAN_53' || phase === 'PRESCAN_56';
-      const tm = ctrl ? setTimeout(() => ctrl.abort(), isPre ? 5400 : 1600) : null;
+      const tm = ctrl ? setTimeout(() => ctrl.abort(), isPre ? 5400 : 3000) : null;
       const payload = {
         pair: p.pair || 'MARKET',
         marketType: p.isOtc ? 'OTC' : 'REAL',
@@ -1992,66 +2033,49 @@
         candles: p.candleSumm || []
       };
 
-      const callGeminiDirect = () => {
-        if (!GEMINI_API_KEY) return Promise.resolve(null);
-        const gUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-        const prompt = `Evaluate this 1-minute binary candle setup and reply ONLY with strict JSON {"verdict":"CONFIRM|CAUTION|SKIP","suggestedSec":60,"confidenceAdj":0,"trapReason":""}: ${JSON.stringify(payload)}`;
-        return fetch(gUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: ctrl ? ctrl.signal : undefined,
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: 'application/json' }
-          })
+      const prompt = `Evaluate this 1-minute binary candle setup and reply ONLY with strict JSON {"verdict":"CONFIRM|CAUTION|SKIP","suggestedSec":60,"confidenceAdj":0,"trapReason":""}: ${JSON.stringify(payload)}`;
+
+      fetch(buildGeminiEndpoint(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl ? ctrl.signal : undefined,
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json' }
         })
-          .then((gr) => (gr.ok ? gr.json() : null))
-          .then((gj) => {
-            const rawTxt = gj && gj.candidates && gj.candidates[0] && gj.candidates[0].content && gj.candidates[0].content.parts && gj.candidates[0].content.parts[0] && gj.candidates[0].content.parts[0].text;
-            if (!rawTxt) return null;
-            try {
-              return JSON.parse(rawTxt);
-            } catch (e) {
-              return null;
-            }
-          });
-      };
-
-      const ep = API_BASE ? `${API_BASE}/api/ai-confirm` : null;
-      const reqPromise = ep
-        ? fetch(ep, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: ctrl ? ctrl.signal : undefined,
-            body: JSON.stringify(payload)
-          })
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null);
-
-      reqPromise
-        .then((d) => (d && d.verdict ? d : callGeminiDirect()))
-        .then((data) => {
+      })
+        .then(async (gr) => {
           if (tm) clearTimeout(tm);
-          if (!applyAiGateData(data, isPre)) {
+          if (!gr.ok) {
             window.__aihApiOk = false;
+            window.__aihLastApiErr = `HTTP_${gr.status}`;
+            syncAiBtn();
+            if (isPre) showTradeToast(`⛔ GEMINI HTTP ${gr.status}`, '#EF4444', '#F87171');
+            return;
+          }
+          const gj = await gr.json();
+          const parsed = extractGeminiJson(gj);
+          if (!applyAiGateData(parsed, isPre)) {
+            window.__aihApiOk = false;
+            window.__aihLastApiErr = 'PARSE';
             if (window.__aihPre) {
               window.__aihPre.blocked = true;
               window.__aihPre.ready = false;
             }
             syncAiBtn();
-            if (isPre) showTradeToast('⛔ 1m BLOCKED · API ERROR', '#EF4444', '#F87171');
+            if (isPre) showTradeToast('⛔ 1m BLOCKED · GEMINI PARSE ERROR', '#EF4444', '#F87171');
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (tm) clearTimeout(tm);
           window.__aihApiOk = false;
+          window.__aihLastApiErr = err && err.name === 'AbortError' ? 'TIMEOUT' : 'NET';
           if (window.__aihPre) {
             window.__aihPre.blocked = true;
             window.__aihPre.ready = false;
           }
           syncAiBtn();
-          if (isPre) showTradeToast('⛔ 1m BLOCKED · API DISCONNECTED', '#EF4444', '#F87171');
+          if (isPre) showTradeToast(`⛔ GEMINI ERROR (${window.__aihLastApiErr})`, '#EF4444', '#F87171');
         });
     } catch (e) {}
   }
@@ -2070,10 +2094,11 @@
     if (window.__aihWaitTimer) clearTimeout(window.__aihWaitTimer);
     if (window.__aihScanTimer) clearTimeout(window.__aihScanTimer);
 
-    if ((window.__aihUserTime || 0) === 60 && (!window.__aihAiGate || (!API_BASE && !GEMINI_API_KEY) || window.__aihApiOk === false)) {
+    if ((window.__aihUserTime || 0) === 60 && (!window.__aihAiGate || !GEMINI_API_KEY || window.__aihApiOk === false)) {
       clearOverlay();
       window.__aihPendingTrade = false;
-      showTradeToast('⛔ 1m BLOCKED · API NOT CONNECTED (USE AI/5s/15s/30s)', '#EF4444', '#F87171');
+      const errTag = window.__aihLastApiErr ? ` (${window.__aihLastApiErr})` : '';
+      showTradeToast(`⛔ 1m BLOCKED · GEMINI API ERROR${errTag}`, '#EF4444', '#F87171');
       checkApiStatus(true);
       return;
     }
@@ -2083,7 +2108,7 @@
     window.__aihPendingTrade = !!fromUserClick;
     window.__aihNeedGl = true;
 
-    if ((window.__aihUserTime || 0) === 60 && window.__aihAiGate && (API_BASE || GEMINI_API_KEY)) {
+    if ((window.__aihUserTime || 0) === 60 && window.__aihAiGate && GEMINI_API_KEY) {
       const qSnap = grabQuickSnap();
       if (qSnap) requestAiGate(analyzeSnap(qSnap, null), 'MANUAL_CLICK');
     }
@@ -2114,8 +2139,8 @@
     box.appendChild(beam);
 
     const hud = document.createElement('div');
-    const hudSub = ((window.__aihUserTime || 0) === 60 && window.__aihAiGate && (API_BASE || GEMINI_API_KEY))
-      ? 'WS · MTF · SWEEP · STOCH · GEMINI AI'
+    const hudSub = ((window.__aihUserTime || 0) === 60 && window.__aihAiGate && GEMINI_API_KEY)
+      ? 'WS · MTF · SWEEP · STOCH · DIRECT GEMINI'
       : 'WS · MTF · SWEEP · STOCH · QUANT';
     hud.style.cssText = 'position:absolute;left:50%;top:18%;transform:translateX(-50%);background:rgba(9,14,24,0.94);border:1px solid #22D3EE;border-radius:8px;padding:7px 14px;box-shadow:0 6px 24px rgba(0,0,0,0.65);min-width:190px;text-align:center;';
     hud.innerHTML = `<div style="font-size:10.5px;font-weight:800;color:#67E8F9;letter-spacing:0.6px;">⚡ ANALYZING MARKET...</div><div style="font-size:8.5px;font-weight:700;color:#94A3B8;margin-top:2px;">${hudSub}</div><div style="margin-top:6px;height:3px;width:100%;background:rgba(148,163,184,0.2);border-radius:99px;overflow:hidden;"><div style="height:100%;width:100%;background:linear-gradient(90deg,#22D3EE,#10B981);transform-origin:left;animation:aihScanFill 0.82s linear forwards;"></div></div>`;
@@ -2150,11 +2175,11 @@
     }
 
     if (AUTO_NEW && rem <= 12 && rem > 7) {
-      if (is1m && (!window.__aihAiGate || (!API_BASE && !GEMINI_API_KEY) || window.__aihApiOk === false)) {
+      if (is1m && (!window.__aihAiGate || !GEMINI_API_KEY || window.__aihApiOk === false)) {
         if (!window.__aihPre.notified12) {
           window.__aihPre.notified12 = true;
           window.__aihPre.blocked = true;
-          showTradeToast('⛔ 1m BLOCKED · API NOT CONNECTED', '#EF4444', '#F87171');
+          showTradeToast('⛔ 1m BLOCKED · GEMINI API NOT CONNECTED', '#EF4444', '#F87171');
         }
       } else {
         window.__aihPre.sampling = true;
@@ -2195,9 +2220,9 @@
         if (upV !== dnV) finalP.isUp = upV > dnV;
       }
       if (is1m) {
-        if (!window.__aihAiGate || (!API_BASE && !GEMINI_API_KEY) || window.__aihApiOk === false) {
+        if (!window.__aihAiGate || !GEMINI_API_KEY || window.__aihApiOk === false) {
           window.__aihPre.blocked = true;
-          showTradeToast('⛔ 1m BLOCKED · API NOT CONNECTED', '#EF4444', '#F87171');
+          showTradeToast('⛔ 1m BLOCKED · GEMINI API NOT CONNECTED', '#EF4444', '#F87171');
         } else if (finalP) {
           window.__aihAiLast = null;
           const sub7 = document.getElementById('aih-sub');
@@ -2206,7 +2231,7 @@
             sub7.style.color = '#67E8F9';
             sub7.textContent = 'AI...';
           }
-          showTradeToast('🤖 7s LEFT · SENT TO GEMINI AI...', '#06B6D4', '#67E8F9');
+          showTradeToast('🤖 7s LEFT · SENT TO DIRECT GEMINI...', '#06B6D4', '#67E8F9');
           requestAiGate(finalP, 'PRESCAN_53');
         }
       } else if (finalP) {
@@ -2225,11 +2250,11 @@
       lastAutoMin = curMin;
       window.__aihGlCache = null;
       if (is1m) {
-        const ok1m = window.__aihAiGate && (API_BASE || GEMINI_API_KEY) && window.__aihApiOk === true && window.__aihAiLast && (Date.now() - window.__aihAiLast.ts < 18000);
+        const ok1m = window.__aihAiGate && GEMINI_API_KEY && window.__aihApiOk === true && window.__aihAiLast && (Date.now() - window.__aihAiLast.ts < 18000);
         if (!ok1m) {
           clearOverlay();
           window.__aihPendingTrade = false;
-          showTradeToast('⛔ 1m BLOCKED · API NOT CONNECTED / NO AI RESULT', '#EF4444', '#F87171');
+          showTradeToast('⛔ 1m BLOCKED · NO GEMINI AI RESULT', '#EF4444', '#F87171');
         } else {
           if (window.__aihAutoTrade) window.__aihPendingTrade = true;
           setTimeout(() => showProjection(true), 220);
