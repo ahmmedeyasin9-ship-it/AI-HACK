@@ -37,7 +37,7 @@
   const DURATION = 0;
   const SHOW_LABEL = true;
   const AUTO_NEW = true;
-  const GEMINI_API_KEY = 'AQ.Ab8RN6IuKBpPBtKt9h_j9uUnhFsWBalfJx-Lt9QVBkenPjHuoQ';
+  const GEMINI_API_KEY = 'AQ.Ab8RN6Is-G1F03v-4d616nSFkxp4d8dPerLVMp74VSwikR66_w';
   const GEMINI_MODEL = 'gemini-2.5-flash';
 
   window.__aihAutoTrade = false;
@@ -50,6 +50,7 @@
   window.__aihApiChecking = false;
   window.__aihApiTs = 0;
   window.__aihLastApiErr = '';
+  window.__aihAuthMode = 'auto';
   window.__aihPre = {
     min: -1,
     sampling: false,
@@ -116,10 +117,6 @@
     </div>
   `;
 
-  function buildGeminiEndpoint() {
-    return `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-  }
-
   function extractGeminiJson(respJson) {
     try {
       const cand = respJson && respJson.candidates && respJson.candidates[0];
@@ -139,6 +136,114 @@
     } catch (e) {
       return null;
     }
+  }
+
+  async function callGeminiRaw(bodyObj, signal) {
+    const baseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+    const isAuthKey = GEMINI_API_KEY.indexOf('AQ.') === 0;
+
+    const attempts = [];
+    if (window.__aihAuthMode === 'bearer') {
+      attempts.push({
+        url: baseUrl,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${GEMINI_API_KEY}`
+        },
+        mode: 'bearer'
+      });
+    } else if (window.__aihAuthMode === 'xgoog') {
+      attempts.push({
+        url: baseUrl,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': GEMINI_API_KEY
+        },
+        mode: 'xgoog'
+      });
+    } else if (window.__aihAuthMode === 'query') {
+      attempts.push({
+        url: `${baseUrl}?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+        headers: { 'Content-Type': 'application/json' },
+        mode: 'query'
+      });
+    } else if (isAuthKey) {
+      attempts.push(
+        {
+          url: baseUrl,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${GEMINI_API_KEY}`
+          },
+          mode: 'bearer'
+        },
+        {
+          url: baseUrl,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': GEMINI_API_KEY
+          },
+          mode: 'xgoog'
+        },
+        {
+          url: `${baseUrl}?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+          headers: { 'Content-Type': 'application/json' },
+          mode: 'query'
+        }
+      );
+    } else {
+      attempts.push(
+        {
+          url: `${baseUrl}?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+          headers: { 'Content-Type': 'application/json' },
+          mode: 'query'
+        },
+        {
+          url: baseUrl,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${GEMINI_API_KEY}`
+          },
+          mode: 'bearer'
+        }
+      );
+    }
+
+    let lastStatus = 0;
+    let lastNetErr = '';
+
+    for (let i = 0; i < attempts.length; i++) {
+      const att = attempts[i];
+      try {
+        const res = await fetch(att.url, {
+          method: 'POST',
+          headers: att.headers,
+          signal,
+          body: JSON.stringify(bodyObj)
+        });
+        if (res.ok) {
+          window.__aihAuthMode = att.mode;
+          const json = await res.json();
+          return { ok: true, json, mode: att.mode };
+        }
+        lastStatus = res.status;
+        if (res.status !== 401 && res.status !== 403) {
+          break;
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          lastNetErr = 'TIMEOUT';
+          break;
+        }
+        lastNetErr = 'CORS/NET';
+      }
+    }
+
+    return {
+      ok: false,
+      status: lastStatus,
+      errCode: lastStatus ? `HTTP_${lastStatus}` : (lastNetErr || 'ERR')
+    };
   }
 
   const timeOpts = [0, 5, 15, 30, 60];
@@ -242,43 +347,30 @@
     window.__aihApiChecking = true;
     syncAiBtn();
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const tm = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+    const tm = ctrl ? setTimeout(() => ctrl.abort(), 5500) : null;
 
-    return fetch(buildGeminiEndpoint(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: ctrl ? ctrl.signal : undefined,
-      body: JSON.stringify({
+    return callGeminiRaw(
+      {
         contents: [{ parts: [{ text: 'Reply ONLY with JSON: {"ok":true}' }] }],
         generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 20 }
-      })
-    })
-      .then(async (r) => {
-        if (tm) clearTimeout(tm);
-        window.__aihApiChecking = false;
-        window.__aihApiTs = Date.now();
-        if (!r.ok) {
-          window.__aihApiOk = false;
-          window.__aihLastApiErr = `HTTP_${r.status}`;
-          syncAiBtn();
-          return false;
-        }
-        const j = await r.json();
-        const hasResp = Boolean(j && j.candidates && j.candidates.length);
-        window.__aihApiOk = hasResp;
-        window.__aihLastApiErr = hasResp ? '' : 'EMPTY';
-        syncAiBtn();
-        return hasResp;
-      })
-      .catch((err) => {
-        if (tm) clearTimeout(tm);
-        window.__aihApiChecking = false;
-        window.__aihApiTs = Date.now();
+      },
+      ctrl ? ctrl.signal : undefined
+    ).then((res) => {
+      if (tm) clearTimeout(tm);
+      window.__aihApiChecking = false;
+      window.__aihApiTs = Date.now();
+      if (!res.ok) {
         window.__aihApiOk = false;
-        window.__aihLastApiErr = err && err.name === 'AbortError' ? 'TIMEOUT' : 'CORS/NET';
+        window.__aihLastApiErr = res.errCode || 'ERR';
         syncAiBtn();
         return false;
-      });
+      }
+      const hasResp = Boolean(res.json && res.json.candidates && res.json.candidates.length);
+      window.__aihApiOk = hasResp;
+      window.__aihLastApiErr = hasResp ? '' : 'EMPTY';
+      syncAiBtn();
+      return hasResp;
+    });
   }
 
   syncAiBtn();
@@ -291,6 +383,7 @@
     if (!window.__aihAiGate) {
       window.__aihAiLast = null;
     } else {
+      window.__aihAuthMode = 'auto';
       checkApiStatus(true);
     }
     syncAiBtn();
@@ -2014,7 +2107,7 @@
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const isPre = phase === 'PRESCAN_53' || phase === 'PRESCAN_56';
-      const tm = ctrl ? setTimeout(() => ctrl.abort(), isPre ? 5400 : 3000) : null;
+      const tm = ctrl ? setTimeout(() => ctrl.abort(), isPre ? 5400 : 3500) : null;
       const payload = {
         pair: p.pair || 'MARKET',
         marketType: p.isOtc ? 'OTC' : 'REAL',
@@ -2035,48 +2128,37 @@
 
       const prompt = `Evaluate this 1-minute binary candle setup and reply ONLY with strict JSON {"verdict":"CONFIRM|CAUTION|SKIP","suggestedSec":60,"confidenceAdj":0,"trapReason":""}: ${JSON.stringify(payload)}`;
 
-      fetch(buildGeminiEndpoint(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: ctrl ? ctrl.signal : undefined,
-        body: JSON.stringify({
+      callGeminiRaw(
+        {
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: { responseMimeType: 'application/json' }
-        })
-      })
-        .then(async (gr) => {
-          if (tm) clearTimeout(tm);
-          if (!gr.ok) {
-            window.__aihApiOk = false;
-            window.__aihLastApiErr = `HTTP_${gr.status}`;
-            syncAiBtn();
-            if (isPre) showTradeToast(`⛔ GEMINI HTTP ${gr.status}`, '#EF4444', '#F87171');
-            return;
-          }
-          const gj = await gr.json();
-          const parsed = extractGeminiJson(gj);
-          if (!applyAiGateData(parsed, isPre)) {
-            window.__aihApiOk = false;
-            window.__aihLastApiErr = 'PARSE';
-            if (window.__aihPre) {
-              window.__aihPre.blocked = true;
-              window.__aihPre.ready = false;
-            }
-            syncAiBtn();
-            if (isPre) showTradeToast('⛔ 1m BLOCKED · GEMINI PARSE ERROR', '#EF4444', '#F87171');
-          }
-        })
-        .catch((err) => {
-          if (tm) clearTimeout(tm);
+        },
+        ctrl ? ctrl.signal : undefined
+      ).then((res) => {
+        if (tm) clearTimeout(tm);
+        if (!res.ok) {
           window.__aihApiOk = false;
-          window.__aihLastApiErr = err && err.name === 'AbortError' ? 'TIMEOUT' : 'NET';
+          window.__aihLastApiErr = res.errCode || 'ERR';
           if (window.__aihPre) {
             window.__aihPre.blocked = true;
             window.__aihPre.ready = false;
           }
           syncAiBtn();
-          if (isPre) showTradeToast(`⛔ GEMINI ERROR (${window.__aihLastApiErr})`, '#EF4444', '#F87171');
-        });
+          if (isPre) showTradeToast(`⛔ GEMINI ${window.__aihLastApiErr}`, '#EF4444', '#F87171');
+          return;
+        }
+        const parsed = extractGeminiJson(res.json);
+        if (!applyAiGateData(parsed, isPre)) {
+          window.__aihApiOk = false;
+          window.__aihLastApiErr = 'PARSE';
+          if (window.__aihPre) {
+            window.__aihPre.blocked = true;
+            window.__aihPre.ready = false;
+          }
+          syncAiBtn();
+          if (isPre) showTradeToast('⛔ 1m BLOCKED · GEMINI PARSE ERROR', '#EF4444', '#F87171');
+        }
+      });
     } catch (e) {}
   }
 
